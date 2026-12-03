@@ -47,38 +47,14 @@ pub async fn search_repos(db_path: PathBuf, query: String) -> Vec<RepoRow> {
     .unwrap_or_default()
 }
 
-pub async fn get_all_repos(db_path: PathBuf) -> Vec<RepoRow> {
-    tokio::task::spawn_blocking(move || -> Option<Vec<RepoRow>> {
-        let db = Database::open(&db_path).ok()?;
-        db.get_all_repos().ok()
-    })
-    .await
-    .unwrap_or(None)
-    .unwrap_or_default()
-}
-
-pub async fn get_repos_by_full_names(db_path: PathBuf, names: Vec<String>) -> Vec<RepoRow> {
-    tokio::task::spawn_blocking(move || -> Option<Vec<RepoRow>> {
-        let db = Database::open(&db_path).ok()?;
-        db.get_repos_by_full_names(&names).ok()
-    })
-    .await
-    .unwrap_or(None)
-    .unwrap_or_default()
-}
-
-/// Store all fetched repos and classify them.  Returns (total_repos, total_cats).
+/// Store all fetched repos and classify them atomically. Returns (total_repos, total_cats).
 pub async fn store_repos(
     db_path: PathBuf,
     repos: Vec<crate::api::StarredRepo>,
 ) -> Result<(i64, i64), String> {
     tokio::task::spawn_blocking(move || -> Result<(i64, i64), String> {
         let db = Database::open(&db_path).map_err(|e| e.to_string())?;
-        for repo in &repos {
-            let row_id = db.upsert_repo(repo).map_err(|e| e.to_string())?;
-            crate::classifier::Classifier::classify_and_store(&db, &[(row_id, repo)])
-                .map_err(|e| e.to_string())?;
-        }
+        db.sync_repos(&repos).map_err(|e| e.to_string())?;
         let total_repos = db.count_repos().unwrap_or(0);
         let total_cats = db.count_categories().unwrap_or(0);
         Ok((total_repos, total_cats))

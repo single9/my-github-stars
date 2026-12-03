@@ -12,7 +12,6 @@ pub enum GuiScreen {
     Home,
     Browse,
     Search,
-    AiSearch,
     Settings,
     Syncing,
 }
@@ -59,12 +58,6 @@ pub struct GuiAppState {
     pub search_query: String,
     pub search_results: Vec<RepoRow>,
 
-    // AI Search
-    pub ai_query: String,
-    pub ai_results: Vec<RepoRow>,
-    pub ai_loading: bool,
-    pub ai_error: Option<String>,
-
     // Auth
     pub device_user_code: Option<String>,
     pub device_verification_uri: Option<String>,
@@ -79,13 +72,6 @@ pub struct GuiAppState {
 
     // Setup
     pub setup_input: String,
-
-    // Settings
-    pub settings_editing_key: bool,
-    pub settings_key_input: String,
-    pub settings_editing_field: String,
-    pub settings_model_picking: bool,
-    pub settings_model_cursor: usize,
 }
 
 impl GuiAppState {
@@ -111,10 +97,6 @@ impl GuiAppState {
             category_filter: String::new(),
             search_query: String::new(),
             search_results: Vec::new(),
-            ai_query: String::new(),
-            ai_results: Vec::new(),
-            ai_loading: false,
-            ai_error: None,
             device_user_code: None,
             device_verification_uri: None,
             device_code: None,
@@ -124,11 +106,6 @@ impl GuiAppState {
             sync_status: SyncStatus::Idle,
             bg_syncing: false,
             setup_input: String::new(),
-            settings_editing_key: false,
-            settings_key_input: String::new(),
-            settings_editing_field: String::new(),
-            settings_model_picking: false,
-            settings_model_cursor: 0,
         }
     }
 }

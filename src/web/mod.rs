@@ -84,8 +84,6 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/api/sync/status", get(api_sync_status))
         // Settings
         .route("/api/settings", get(api_settings_get).patch(api_settings_update))
-        // AI Search
-        .route("/api/ai-search", post(api_ai_search))
         .with_state(state);
 
     let addr = "127.0.0.1:3000";
@@ -301,19 +299,17 @@ async fn run_sync(state: Shared, token: String) {
     let total = repos.len();
     emit!("log", format!("Fetched {} repos \u{2014} saving to database\u{2026}", total));
 
-    {
+    let summary = {
         let db = state.db.lock().unwrap();
-        let mut pairs: Vec<(i64, &crate::api::StarredRepo)> = Vec::with_capacity(total);
-        for repo in &repos {
-            match db.upsert_repo(repo) {
-                Ok(id) => pairs.push((id, repo)),
-                Err(e) => eprintln!("upsert {}: {}", repo.full_name, e),
+        match db.sync_repos(&repos) {
+            Ok(s) => s,
+            Err(e) => {
+                emit!("error", format!("Database sync failed: {}", e));
+                state.sync_running.store(false, Ordering::SeqCst);
+                return;
             }
         }
-        if let Err(e) = crate::classifier::Classifier::classify_and_store(&db, &pairs) {
-            eprintln!("classifier: {}", e);
-        }
-    }
+    };
 
     {
         let ts = chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
@@ -322,7 +318,13 @@ async fn run_sync(state: Shared, token: String) {
         let _ = config.save();
     }
 
-    emit!("done", format!("\u{2713} Synced {} repos", total));
+    emit!(
+        "done",
+        format!(
+            "\u{2713} Synced {} repos (+{} added, -{} removed)",
+            summary.total, summary.added, summary.removed
+        )
+    );
     state.sync_running.store(false, Ordering::SeqCst);
 }
 
@@ -430,19 +432,7 @@ async fn api_sync_status(State(s): State<Shared>) -> impl IntoResponse {
 struct SettingsResponse {
     client_id: Option<String>,
     auto_update: bool,
-    has_openai_key: bool,
-    openai_base_url: Option<String>,
-    openai_model: Option<String>,
-    use_copilot: bool,
-    has_copilot_token: bool,
     last_sync: Option<String>,
-    known_models: Vec<KnownModel>,
-}
-
-#[derive(Serialize)]
-struct KnownModel {
-    id: &'static str,
-    desc: &'static str,
 }
 
 async fn api_settings_get(State(s): State<Shared>) -> impl IntoResponse {
@@ -450,16 +440,7 @@ async fn api_settings_get(State(s): State<Shared>) -> impl IntoResponse {
     Json(SettingsResponse {
         client_id: config.client_id.clone(),
         auto_update: config.auto_update,
-        has_openai_key: config.openai_api_key.as_deref().is_some_and(|k| !k.is_empty()),
-        openai_base_url: config.openai_base_url.clone(),
-        openai_model: config.openai_model.clone(),
-        use_copilot: config.use_copilot,
-        has_copilot_token: config.copilot_github_token.as_deref().is_some_and(|k| !k.is_empty()),
         last_sync: config.last_sync.clone(),
-        known_models: crate::ai::KNOWN_MODELS
-            .iter()
-            .map(|(id, desc)| KnownModel { id, desc })
-            .collect(),
     })
 }
 
@@ -467,11 +448,6 @@ async fn api_settings_get(State(s): State<Shared>) -> impl IntoResponse {
 struct SettingsUpdate {
     client_id: Option<String>,
     auto_update: Option<bool>,
-    openai_api_key: Option<String>,
-    openai_base_url: Option<String>,
-    openai_model: Option<String>,
-    use_copilot: Option<bool>,
-    copilot_github_token: Option<String>,
 }
 
 async fn api_settings_update(
@@ -485,81 +461,8 @@ async fn api_settings_update(
     if let Some(v) = body.auto_update {
         config.auto_update = v;
     }
-    if let Some(v) = body.openai_api_key {
-        config.openai_api_key = if v.is_empty() { None } else { Some(v) };
-    }
-    if let Some(v) = body.openai_base_url {
-        config.openai_base_url = if v.is_empty() { None } else { Some(v) };
-    }
-    if let Some(v) = body.openai_model {
-        config.openai_model = if v.is_empty() { None } else { Some(v) };
-    }
-    if let Some(v) = body.use_copilot {
-        config.use_copilot = v;
-    }
-    if let Some(v) = body.copilot_github_token {
-        config.copilot_github_token = if v.is_empty() { None } else { Some(v) };
-    }
     match config.save() {
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
-// ── AI Search ─────────────────────────────────────────────────────────────────
-
-#[derive(Deserialize)]
-struct AiSearchBody {
-    query: String,
-}
-
-async fn api_ai_search(
-    State(s): State<Shared>,
-    Json(body): Json<AiSearchBody>,
-) -> axum::response::Response {
-    let ai_client = {
-        let config = s.config.lock().unwrap();
-        if config.use_copilot {
-            let token = config
-                .copilot_github_token
-                .as_deref()
-                .filter(|t| !t.is_empty())
-                .or_else(|| config.github_token.as_deref().filter(|t| !t.is_empty()))
-                .unwrap_or("")
-                .to_string();
-            crate::ai::AiClient::new_copilot(&token, config.openai_model.as_deref())
-        } else {
-            let key = config
-                .openai_api_key
-                .as_deref()
-                .filter(|t| !t.is_empty())
-                .unwrap_or("")
-                .to_string();
-            if key.is_empty() {
-                return (StatusCode::BAD_REQUEST, "No AI API key configured. Add one in Settings.")
-                    .into_response();
-            }
-            crate::ai::AiClient::new(
-                &key,
-                config.openai_base_url.as_deref(),
-                config.openai_model.as_deref(),
-            )
-        }
-    };
-
-    let all_repos = {
-        let db = s.db.lock().unwrap();
-        db.get_all_repos().unwrap_or_default()
-    };
-
-    match ai_client.search(&body.query, &all_repos).await {
-        Ok(names) => {
-            let repos = {
-                let db = s.db.lock().unwrap();
-                db.get_repos_by_full_names(&names).unwrap_or_default()
-            };
-            Json(repos).into_response()
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }

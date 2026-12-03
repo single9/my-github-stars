@@ -13,24 +13,6 @@ pub struct Config {
     /// Create one at: https://github.com/settings/developers
     /// → "New OAuth App" → enable "Device Flow"
     pub client_id: Option<String>,
-    /// OpenAI-compatible API key for AI search
-    #[serde(default)]
-    pub openai_api_key: Option<String>,
-    /// OpenAI-compatible base URL (default: https://api.openai.com/v1)
-    #[serde(default)]
-    pub openai_base_url: Option<String>,
-    /// Model to use for AI search (default: gpt-4o-mini)
-    #[serde(default)]
-    pub openai_model: Option<String>,
-    /// When true, use GitHub Copilot for AI search instead of a plain API key.
-    /// The existing GitHub token is exchanged for a Copilot token automatically.
-    #[serde(default)]
-    pub use_copilot: bool,
-    /// A GitHub token used to obtain a short-lived Copilot session token.
-    /// Must come from an official GitHub app (e.g. `gh auth token`).
-    /// If unset and use_copilot is true, the app will prompt for one.
-    #[serde(default)]
-    pub copilot_github_token: Option<String>,
 }
 
 fn default_auto_update() -> bool {
@@ -44,11 +26,6 @@ impl Default for Config {
             github_token: None,
             last_sync: None,
             client_id: None,
-            openai_api_key: None,
-            openai_base_url: None,
-            openai_model: None,
-            use_copilot: false,
-            copilot_github_token: None,
         }
     }
 }
@@ -118,11 +95,6 @@ impl Config {
                 "github_token" => config.github_token = value,
                 "last_sync" => config.last_sync = value,
                 "client_id" => config.client_id = value,
-                "openai_api_key" => config.openai_api_key = value,
-                "openai_base_url" => config.openai_base_url = value,
-                "openai_model" => config.openai_model = value,
-                "use_copilot" => config.use_copilot = value.as_deref() == Some("true"),
-                "copilot_github_token" => config.copilot_github_token = value,
                 _ => {}
             }
         }
@@ -149,17 +121,6 @@ impl Config {
             ("github_token", config.github_token.as_deref()),
             ("last_sync", config.last_sync.as_deref()),
             ("client_id", config.client_id.as_deref()),
-            ("openai_api_key", config.openai_api_key.as_deref()),
-            ("openai_base_url", config.openai_base_url.as_deref()),
-            ("openai_model", config.openai_model.as_deref()),
-            (
-                "use_copilot",
-                Some(if config.use_copilot { "true" } else { "false" }),
-            ),
-            (
-                "copilot_github_token",
-                config.copilot_github_token.as_deref(),
-            ),
         ];
         for (key, value) in pairs {
             conn.execute(

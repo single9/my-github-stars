@@ -470,7 +470,6 @@
         autocomplete="off"
       />
       <div class="actions">
-        <button id="btn-ai" title="AI Search">&#10022; AI</button>
         <button id="btn-sync" title="Sync repos">&#8635; Sync</button>
         <button id="btn-settings" title="Settings">&#9881; Settings</button>
         <button id="btn-auth">Login</button>
@@ -1119,21 +1118,6 @@
           return r.json();
         });
         var div = document.createElement('div');
-        var modelOpts = s.known_models
-          .map(function (m) {
-            return (
-              '<option value="' +
-              esc(m.id) +
-              '" ' +
-              ((s.openai_model || '') == m.id ? 'selected' : '') +
-              '>' +
-              esc(m.id) +
-              ' &mdash; ' +
-              esc(m.desc) +
-              '</option>'
-            );
-          })
-          .join('');
         div.innerHTML =
           '<div class="form-group"><label>GitHub OAuth Client ID</label>' +
           '<input id="set-client-id" value="' +
@@ -1145,70 +1129,17 @@
           (s.auto_update ? 'checked' : '') +
           '><span class="slider"></span></label></div>' +
           '<hr class="divider"/>' +
-          '<div class="sidebar-section" style="margin:0 0 10px;padding:0">AI Search</div>' +
-          '<div class="toggle-row" style="margin-bottom:10px"><span>Use GitHub Copilot (free)</span>' +
-          '<label class="toggle"><input type="checkbox" id="set-use-copilot" ' +
-          (s.use_copilot ? 'checked' : '') +
-          '><span class="slider"></span></label></div>' +
-          '<div id="set-openai-section" style="' +
-          (s.use_copilot ? 'display:none' : '') +
-          '">' +
-          '<div class="form-group"><label>OpenAI API Key ' +
-          (s.has_openai_key
-            ? '<span style="color:var(--green)">&#9679;</span>'
-            : '') +
-          '</label>' +
-          '<input id="set-openai-key" type="password" placeholder="sk-&hellip; (leave blank to keep existing)"/></div>' +
-          '<div class="form-group"><label>Base URL (optional)</label>' +
-          '<input id="set-openai-url" value="' +
-          esc(s.openai_base_url || '') +
-          '"/>' +
-          '<p class="hint">Default: https://api.openai.com/v1</p></div></div>' +
-          '<div id="set-copilot-section" style="' +
-          (s.use_copilot ? '' : 'display:none') +
-          '">' +
-          '<div class="form-group"><label>GitHub PAT for Copilot ' +
-          (s.has_copilot_token
-            ? '<span style="color:var(--green)">&#9679;</span>'
-            : '') +
-          '</label>' +
-          '<input id="set-copilot-token" type="password" placeholder="ghp_&hellip; (leave blank to use login token)"/>' +
-          '<p class="hint">If empty, uses your GitHub login token.</p></div></div>' +
-          '<div class="form-group"><label>Model</label><select id="set-model">' +
-          modelOpts +
-          '</select></div>' +
+          '<div class="sidebar-section" style="margin:0 0 10px;padding:0">MCP Server</div>' +
+          '<p class="hint" style="margin-bottom:12px">Run <code>ghstars mcp</code> to expose your starred repositories to AI assistants (Claude, Cursor, Antigravity, etc.) over stdio MCP.</p>' +
           '<div style="display:flex;gap:8px;margin-top:8px"><button class="primary" onclick="saveSettings()">Save</button>' +
           '<button onclick="closeDrawer()">Cancel</button></div>';
         openDrawer('Settings', div);
-        document
-          .getElementById('set-use-copilot')
-          .addEventListener('change', function (e) {
-            document.getElementById('set-openai-section').style.display = e
-              .target.checked
-              ? 'none'
-              : '';
-            document.getElementById('set-copilot-section').style.display = e
-              .target.checked
-              ? ''
-              : 'none';
-          });
       }
 
       async function saveSettings() {
-        var openaiKeyVal =
-          (document.getElementById('set-openai-key') || {}).value || '';
-        var copilotTokenVal =
-          (document.getElementById('set-copilot-token') || {}).value || '';
         var body = {
           client_id: document.getElementById('set-client-id').value.trim(),
           auto_update: document.getElementById('set-auto-update').checked,
-          openai_api_key: openaiKeyVal || undefined,
-          openai_base_url:
-            (document.getElementById('set-openai-url') || {}).value || '',
-          use_copilot: document.getElementById('set-use-copilot').checked,
-          copilot_github_token: copilotTokenVal || undefined,
-          openai_model:
-            (document.getElementById('set-model') || {}).value || '',
         };
         var r = await fetch('/api/settings', {
           method: 'PATCH',
@@ -1220,56 +1151,6 @@
           closeDrawer();
           loadAuthStatus();
         } else toast(await r.text(), 'err');
-      }
-
-      document.getElementById('btn-ai').onclick = openAiMode;
-      function openAiMode() {
-        st.aiMode = true;
-        document.querySelectorAll('.cat-item').forEach(function (e) {
-          e.classList.remove('active');
-        });
-        setTitle('✦ AI Search');
-        document.getElementById('loading').style.display = 'none';
-        document.getElementById('repo-grid').style.display = 'none';
-        var empty = document.getElementById('empty');
-        empty.style.display = '';
-        document.getElementById('empty-msg').innerHTML =
-          '<div style="margin-bottom:12px">Describe what you&#8217;re looking for in natural language.</div>' +
-          '<div style="display:flex;gap:8px;max-width:420px;margin:0 auto">' +
-          '<input id="ai-query" placeholder="e.g. fast async HTTP libraries" style="flex:1"/>' +
-          '<button class="primary" onclick="runAiSearch()">Search</button></div>' +
-          '<div id="ai-status" style="margin-top:12px;color:var(--muted);font-size:12px"></div>';
-        setTimeout(function () {
-          var inp = document.getElementById('ai-query');
-          if (inp) {
-            inp.focus();
-            inp.addEventListener('keydown', function (e) {
-              if (e.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Enter') runAiSearch();
-            });
-          }
-        }, 50);
-      }
-
-      async function runAiSearch() {
-        var q = (document.getElementById('ai-query') || {}).value;
-        if (!q || !q.trim()) return;
-        q = q.trim();
-        document.getElementById('ai-status').innerHTML =
-          '<span class="spin">&#10227;</span> Searching&hellip;';
-        var r = await fetch('/api/ai-search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: q }),
-        });
-        if (!r.ok) {
-          document.getElementById('ai-status').textContent = await r.text();
-          return;
-        }
-        var repos = await r.json();
-        document.getElementById('ai-status').textContent = '';
-        setTitle('✦ AI: "' + q + '"');
-        renderRepos(repos);
       }
 
       function openDrawer(title, content) {

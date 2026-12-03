@@ -55,7 +55,6 @@ fn App() -> Element {
             GuiScreen::Home     => rsx! { screens::home::HomeScreen {} },
             GuiScreen::Browse   => rsx! { screens::browse::BrowseScreen {} },
             GuiScreen::Search   => rsx! { screens::search::SearchScreen {} },
-            GuiScreen::AiSearch => rsx! { screens::ai_search::AiSearchScreen {} },
             GuiScreen::Settings => rsx! { screens::settings::SettingsScreen {} },
             GuiScreen::Syncing  => rsx! { screens::syncing::SyncingScreen {} },
         }

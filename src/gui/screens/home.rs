@@ -123,7 +123,7 @@ pub fn HomeScreen() -> Element {
 
             // ── Navigation grid ───────────────────────────────────────────
             div {
-                style: "display:grid;grid-template-columns:repeat(3,1fr);gap:12px;",
+                style: "display:grid;grid-template-columns:repeat(2,1fr);gap:12px;",
                 NavButton {
                     label: "Browse by Category",
                     icon: "◈",
@@ -138,18 +138,6 @@ pub fn HomeScreen() -> Element {
                         state.write().search_query.clear();
                         state.write().search_results.clear();
                         state.write().screen = GuiScreen::Search;
-                    }
-                }
-                NavButton {
-                    label: "AI Search",
-                    icon: "✦",
-                    color: "#d2a8ff",
-                    onclick: move |_| {
-                        let mut s = state.write();
-                        s.ai_query.clear();
-                        s.ai_results.clear();
-                        s.ai_error = None;
-                        s.screen = GuiScreen::AiSearch;
                     }
                 }
                 NavButton {

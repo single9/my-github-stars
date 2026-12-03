@@ -6,10 +6,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
 
 use crate::{
-    ai::AiClient,
     api::{ApiClient, StarredRepo},
     auth::{AuthClient, DeviceCodeResponse, PollResult},
-    classifier::Classifier,
     config::Config,
     storage::{CategoryRow, Database, RepoRow},
     tui::events::{AppEvent, is_quit, poll_event},
@@ -45,7 +43,6 @@ pub enum Screen {
     Home,
     Browse,
     Search,
-    AiSearch,
     Settings,
     Syncing,
 }
@@ -98,25 +95,6 @@ pub struct App {
     pub search_query: String,
     pub search_results: Vec<RepoRow>,
 
-    // AI Search state
-    pub ai_query: String,
-    pub ai_results: Vec<RepoRow>,
-    pub ai_loading: bool,
-    pub ai_error: Option<String>,
-    /// true = query input focused; false = results list focused
-    pub ai_focus_query: bool,
-    ai_search_done_rx: Option<oneshot::Receiver<Result<Vec<String>, String>>>,
-
-    // Settings — API key editing
-    pub settings_editing_key: bool,
-    pub settings_key_input: String,
-    /// Which settings field is being edited: "openai" | "copilot" | "model"
-    pub settings_editing_field: String,
-    /// Whether the model picker menu is open
-    pub settings_model_picking: bool,
-    /// Cursor position in the model picker list
-    pub settings_model_cursor: usize,
-
     // Stats
     pub total_repos: i64,
     pub total_categories: i64,
@@ -157,17 +135,6 @@ impl App {
             repo_list_state: ListState::default(),
             search_query: String::new(),
             search_results: Vec::new(),
-            ai_query: String::new(),
-            ai_results: Vec::new(),
-            ai_loading: false,
-            ai_error: None,
-            ai_focus_query: true,
-            ai_search_done_rx: None,
-            settings_editing_key: false,
-            settings_key_input: String::new(),
-            settings_editing_field: String::new(),
-            settings_model_picking: false,
-            settings_model_cursor: 0,
             total_repos: 0,
             total_categories: 0,
             tick_count: 0,
@@ -232,7 +199,6 @@ impl App {
             Screen::Home => self.handle_home_key(key),
             Screen::Browse => self.handle_browse_key(key, db),
             Screen::Search => self.handle_search_key(key, db),
-            Screen::AiSearch => self.handle_ai_search_key(key, db),
             Screen::Settings => self.handle_settings_key(key),
             Screen::Syncing => {
                 if matches!(
@@ -283,14 +249,6 @@ impl App {
                 self.search_results.clear();
                 self.selected_repo = None;
                 self.screen = Screen::Search;
-            }
-            KeyCode::Char('i') => {
-                self.ai_query.clear();
-                self.ai_results.clear();
-                self.ai_error = None;
-                self.ai_focus_query = true;
-                self.selected_repo = None;
-                self.screen = Screen::AiSearch;
             }
             KeyCode::Char('s') => self.screen = Screen::Settings,
             KeyCode::Char('u') => self.screen = Screen::Syncing,
@@ -414,168 +372,11 @@ impl App {
         }
     }
 
-    fn handle_ai_search_key(&mut self, key: crossterm::event::KeyEvent, db: &Database) {
-        if self.ai_focus_query {
-            match key.code {
-                KeyCode::Esc => self.screen = Screen::Home,
-                KeyCode::Tab => {
-                    if !self.ai_results.is_empty() {
-                        self.ai_focus_query = false;
-                    }
-                }
-                KeyCode::Backspace => {
-                    self.ai_query.pop();
-                }
-                KeyCode::Char(c) => {
-                    self.ai_query.push(c);
-                }
-                KeyCode::Enter => {
-                    let trimmed = self.ai_query.trim().to_string();
-                    if !trimmed.is_empty() && !self.ai_loading {
-                        // Kick off AI search — actual spawn happens in run_app tick
-                        self.ai_loading = true;
-                        self.ai_error = None;
-                        self.ai_results.clear();
-                        self.selected_repo = None;
-                        // Store the trimmed query back so the task picks it up
-                        self.ai_query = trimmed;
-                        // Signal to run_app that we need to start the search
-                        // We set ai_search_done_rx to None; run_app will detect ai_loading=true
-                        // and no receiver present → spawn the task.
-                        // (The actual spawn is in the run loop using a flag approach below.)
-                        // We use a sentinel: store all repos in a temporary field so the
-                        // spawn has what it needs. Instead we rely on the run loop to do it.
-                        // Nothing more needed here; run_app handles it.
-                        let _ = db; // satisfy unused variable warning
-                    }
-                }
-                _ => {}
-            }
-        } else {
-            // Results pane focused
-            match key.code {
-                KeyCode::Esc => {
-                    self.ai_focus_query = true;
-                }
-                KeyCode::Up => {
-                    if let Some(i) = self.selected_repo {
-                        self.selected_repo = Some(i.saturating_sub(1));
-                    }
-                }
-                KeyCode::Down => {
-                    let max = self.ai_results.len().saturating_sub(1);
-                    let new = self.selected_repo.map(|i| (i + 1).min(max)).unwrap_or(0);
-                    if !self.ai_results.is_empty() {
-                        self.selected_repo = Some(new);
-                    }
-                }
-                KeyCode::Enter => {
-                    self.open_selected_repo_url(&self.ai_results.clone());
-                }
-                _ => {}
-            }
-        }
-    }
-
     fn handle_settings_key(&mut self, key: crossterm::event::KeyEvent) {
-        // Model picker takes priority
-        if self.settings_model_picking {
-            let total = crate::ai::KNOWN_MODELS.len() + 1; // +1 for Custom
-            match key.code {
-                KeyCode::Esc => {
-                    self.settings_model_picking = false;
-                }
-                KeyCode::Up => {
-                    if self.settings_model_cursor > 0 {
-                        self.settings_model_cursor -= 1;
-                    } else {
-                        self.settings_model_cursor = total - 1;
-                    }
-                }
-                KeyCode::Down => {
-                    self.settings_model_cursor = (self.settings_model_cursor + 1) % total;
-                }
-                KeyCode::Enter => {
-                    self.settings_model_picking = false;
-                    if self.settings_model_cursor < crate::ai::KNOWN_MODELS.len() {
-                        let chosen = crate::ai::KNOWN_MODELS[self.settings_model_cursor].0;
-                        self.config.openai_model = Some(chosen.to_string());
-                        let _ = self.config.save();
-                    } else {
-                        // Custom — fall through to text input
-                        self.settings_key_input =
-                            self.config.openai_model.clone().unwrap_or_default();
-                        self.settings_editing_field = "model".to_string();
-                        self.settings_editing_key = true;
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-        if self.settings_editing_key {
-            match key.code {
-                KeyCode::Esc => {
-                    self.settings_editing_key = false;
-                    self.settings_key_input.clear();
-                    self.settings_editing_field.clear();
-                }
-                KeyCode::Enter => {
-                    let val = self.settings_key_input.trim().to_string();
-                    match self.settings_editing_field.as_str() {
-                        "copilot" => {
-                            self.config.copilot_github_token =
-                                if val.is_empty() { None } else { Some(val) };
-                        }
-                        "model" => {
-                            self.config.openai_model =
-                                if val.is_empty() { None } else { Some(val) };
-                        }
-                        _ => {
-                            self.config.openai_api_key =
-                                if val.is_empty() { None } else { Some(val) };
-                        }
-                    }
-                    let _ = self.config.save();
-                    self.settings_editing_key = false;
-                    self.settings_key_input.clear();
-                    self.settings_editing_field.clear();
-                }
-                KeyCode::Backspace => { self.settings_key_input.pop(); }
-                KeyCode::Char(c) => { self.settings_key_input.push(c); }
-                _ => {}
-            }
-            return;
-        }
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.screen = Screen::Home,
             KeyCode::Char('a') => {
                 self.config.auto_update = !self.config.auto_update;
-                let _ = self.config.save();
-            }
-            KeyCode::Char('k') => {
-                self.settings_key_input = self.config.openai_api_key.clone().unwrap_or_default();
-                self.settings_editing_field = "openai".to_string();
-                self.settings_editing_key = true;
-            }
-            KeyCode::Char('p') => {
-                self.settings_key_input =
-                    self.config.copilot_github_token.clone().unwrap_or_default();
-                self.settings_editing_field = "copilot".to_string();
-                self.settings_editing_key = true;
-            }
-            KeyCode::Char('m') => {
-                // Find cursor position matching current model
-                let current = self.config.openai_model.as_deref().unwrap_or("");
-                let pos = crate::ai::KNOWN_MODELS
-                    .iter()
-                    .position(|(id, _)| *id == current)
-                    .unwrap_or(0);
-                self.settings_model_cursor = pos;
-                self.settings_model_picking = true;
-            }
-            KeyCode::Char('c') => {
-                self.config.use_copilot = !self.config.use_copilot;
                 let _ = self.config.save();
             }
             KeyCode::Char('l') => {
@@ -764,11 +565,7 @@ pub async fn run_app(
                             if let Ok(repos) = result {
                                 if !repos.is_empty() {
                                     // repos is empty when counts matched (no sync needed)
-                                    for repo in &repos {
-                                        if let Ok(row_id) = db.upsert_repo(repo) {
-                                            let _ = Classifier::classify_and_store(db, &[(row_id, repo)]);
-                                        }
-                                    }
+                                    let _ = db.sync_repos(&repos);
                                     let now = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
                                     app.config.last_sync = Some(now);
                                     let _ = app.config.save();
@@ -851,38 +648,21 @@ pub async fn run_app(
                                 ));
                                 app.sync_status = SyncStatus::Classifying;
 
-                                let mut errors = 0usize;
-                                for repo in &repos {
-                                    match db.upsert_repo(repo) {
-                                        Ok(row_id) => {
-                                            if let Err(e) = Classifier::classify_and_store(
-                                                db, &[(row_id, repo)],
-                                            ) {
-                                                errors += 1;
-                                                app.sync_log.push(LogEntry::err(format!(
-                                                    "  ✗ classify {}: {}", repo.name, e
-                                                )));
-                                            }
-                                        }
-                                        Err(e) => {
-                                            errors += 1;
-                                            app.sync_log.push(LogEntry::err(format!(
-                                                "  ✗ store {}: {}", repo.name, e
-                                            )));
-                                        }
+                                match db.sync_repos(&repos) {
+                                    Ok(summary) => {
+                                        app.sync_log.push(LogEntry::ok(format!(
+                                            "  ✓ Synced {} repos (+{} added, -{} removed) into {} categories",
+                                            summary.total,
+                                            summary.added,
+                                            summary.removed,
+                                            db.count_categories().unwrap_or(0)
+                                        )));
                                     }
-                                }
-
-                                if errors == 0 {
-                                    app.sync_log.push(LogEntry::ok(format!(
-                                        "  ✓ Classified {} repos into {} categories",
-                                        total,
-                                        db.count_categories().unwrap_or(0)
-                                    )));
-                                } else {
-                                    app.sync_log.push(LogEntry::warn(format!(
-                                        "  ⚠ Done with {} errors", errors
-                                    )));
+                                    Err(e) => {
+                                        app.sync_log.push(LogEntry::err(format!(
+                                            "  ✗ Failed to save repos: {}", e
+                                        )));
+                                    }
                                 }
 
                                 let now = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
@@ -910,89 +690,6 @@ pub async fn run_app(
                         if app.tick_count % 15 == 0 {
                             app.sync_status = SyncStatus::Idle;
                             app.screen = Screen::Home;
-                        }
-                    }
-
-                    // ── AI Search: spawn task when loading flag is set ──
-                    if app.ai_loading && app.ai_search_done_rx.is_none() {
-                        let model = app.config.openai_model.clone();
-                        let use_copilot = app.config.use_copilot;
-
-                        let client_opt: Option<AiClient> = if use_copilot {
-                            match app.config.copilot_github_token.as_deref() {
-                                Some(t) => Some(AiClient::new_copilot(t, model.as_deref())),
-                                None => {
-                                    app.ai_loading = false;
-                                    app.ai_error = Some(
-                                        "Copilot token not set. In Settings [s], press [p] and \
-                                         paste a GitHub PAT from github.com/settings/tokens"
-                                            .to_string(),
-                                    );
-                                    None
-                                }
-                            }
-                        } else {
-                            app.config.openai_api_key.as_deref().map(|k| {
-                                AiClient::new(
-                                    k,
-                                    app.config.openai_base_url.as_deref(),
-                                    model.as_deref(),
-                                )
-                            })
-                        };
-
-                        if let Some(client) = client_opt {
-                            let query = app.ai_query.clone();
-                            let all_repos = db.get_all_repos().unwrap_or_default();
-                            let (done_tx, done_rx) = oneshot::channel::<Result<Vec<String>, String>>();
-                            app.ai_search_done_rx = Some(done_rx);
-                            tokio::spawn(async move {
-                                match client.search(&query, &all_repos).await {
-                                    Ok(names) => { let _ = done_tx.send(Ok(names)); }
-                                    Err(e)    => { let _ = done_tx.send(Err(e.to_string())); }
-                                }
-                            });
-                        } else {
-                            // Only reached for OpenAI branch when api_key is None
-                            app.ai_loading = false;
-                            app.ai_error = Some(
-                                "No OpenAI API key configured. Set one in Settings [s] → [k]."
-                                    .to_string(),
-                            );
-                        }
-                    }
-
-                    // ── AI Search: receive result ──
-                    if app.ai_loading {
-                        let ai_result: Option<Result<Vec<String>, String>> = {
-                            if let Some(rx) = &mut app.ai_search_done_rx {
-                                match rx.try_recv() {
-                                    Ok(result) => Some(result),
-                                    Err(oneshot::error::TryRecvError::Empty) => None,
-                                    Err(oneshot::error::TryRecvError::Closed) => {
-                                        Some(Err("AI task exited unexpectedly".into()))
-                                    }
-                                }
-                            } else { None }
-                        };
-                        if let Some(result) = ai_result {
-                            app.ai_search_done_rx = None;
-                            app.ai_loading = false;
-                            match result {
-                                Ok(names) => {
-                                    app.ai_results = db.get_repos_by_full_names(&names).unwrap_or_default();
-                                    app.selected_repo = if app.ai_results.is_empty() { None } else { Some(0) };
-                                    app.ai_error = None;
-                                    if !app.ai_results.is_empty() {
-                                        app.ai_focus_query = false;
-                                    }
-                                }
-                                Err(e) => {
-                                    app.ai_error = Some(e);
-                                    app.ai_results.clear();
-                                    app.selected_repo = None;
-                                }
-                            }
                         }
                     }
                 }

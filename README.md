@@ -1,6 +1,6 @@
 # My GitHub Stars (`ghstars`)
 
-A terminal UI, desktop GUI, and web app for browsing, searching, and categorising your GitHub starred repositories.
+A terminal UI, desktop GUI, local web app, and stdio MCP server for browsing, searching, and syncing your GitHub starred repositories.
 
 ```
 ┌ My GitHub Stars ──────────────────────────────────────────────┐
@@ -8,7 +8,7 @@ A terminal UI, desktop GUI, and web app for browsing, searching, and categorisin
 │  ⊕ Categories   : 94                                          │
 │  ↺ Last sync    : 2026-04-09 03:32 UTC                        │
 │                                                               │
-│  [b] Browse by category   [/] Search repos   [i] AI Search    │
+│  [b] Browse by category   [/] Search repos                    │
 │  [s] Settings             [u] Sync now       [q] Quit         │
 └───────────────────────────────────────────────────────────────┘
 ```
@@ -16,11 +16,10 @@ A terminal UI, desktop GUI, and web app for browsing, searching, and categorisin
 ## Features
 
 - **Browse** stars grouped by programming language and GitHub topic tags
-- **Search** across repo name, description, and topics in real time
-- **AI Search** — describe what you need in plain language; the app finds the most relevant repos from your stars using an LLM
-- **Model picker** — choose from popular GitHub Models or enter any custom model ID
-- **Sync** fetches all starred repos from the GitHub API and stores them locally (SQLite)
-- **Auto-update** runs a background sync on startup so the UI is immediately usable
+- **Fast Search** — multi-keyword SQLite FTS5 + substring search across repo name, description, language, and topics
+- **MCP Server (`ghstars mcp`)** — expose your local stars database over stdio MCP so AI assistants (Claude, Cursor, Antigravity, etc.) can search, browse, and sync your stars directly
+- **Atomic Sync** — fetches all starred repos from the GitHub API into SQLite in a single transaction, pruning unstarred repos and orphaned categories
+- **Auto-update** — runs a background sync check on startup so the UI is immediately usable
 - **OAuth Device Flow** — no secrets stored in code; authorisation happens in your browser
 - **Three UI modes** — classic terminal (TUI), native desktop window (GUI, powered by Dioxus), or local web app (Web)
 
@@ -70,9 +69,40 @@ ghstars
 # Desktop GUI
 cargo run --features gui --no-default-features
 
-# Local web app  (opens browser at http://127.0.0.1:3000)
+# Local web app (opens browser at http://127.0.0.1:3000)
 cargo run --features web --no-default-features
+
+# Stdio MCP server (works with any build)
+ghstars mcp
 ```
+
+## MCP Server
+
+Run `ghstars mcp` to expose your starred repositories to any MCP-compatible AI client over stdio (JSON-RPC 2.0).
+
+Example MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "ghstars": {
+      "command": "ghstars",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Available MCP Tools
+
+| Tool | Description |
+| --- | --- |
+| `search_stars` | Multi-keyword FTS5 + substring search (`query`, optional `language`, `limit`) |
+| `list_categories` | List language and topic categories ordered by repo count (`category_type`, `limit`) |
+| `list_repos_by_category` | List repos in a category by `category_name` or `category_id` (`limit`) |
+| `list_recent_stars` | List most recently starred repositories (`limit`) |
+| `get_stats` | Get local database stats (total repos, categories, last sync, auth status) |
+| `sync_stars` | Sync starred repositories from GitHub into the local SQLite database |
 
 ## Setup
 
@@ -98,14 +128,13 @@ Enter the code there to authorise — the app starts automatically once confirme
 
 ### Home screen
 
-| Key | Action                       |
-| --- | ---------------------------- |
-| `b` | Browse repos by category     |
-| `/` | Search repos (real-time)     |
-| `i` | AI Search (natural language) |
-| `s` | Settings                     |
-| `u` | Manual sync                  |
-| `q` | Quit                         |
+| Key | Action |
+| --- | --- |
+| `b` | Browse repos by category |
+| `/` | Search repos (real-time, multi-keyword) |
+| `s` | Settings |
+| `u` | Manual sync |
+| `q` | Quit |
 
 > In GUI mode, all actions are available via clickable buttons on the Home screen.
 
@@ -117,40 +146,19 @@ Enter the code there to authorise — the app starts automatically once confirme
 
 ### Search
 
-Type to filter; `↑↓` to select; `Enter` to open in browser; `Esc` to go back.
-
-### AI Search
-
-Type a natural-language query — e.g. _"async HTTP client in Rust"_ or _"vector database for Python"_ — and press `Enter`.
-
-The app first narrows candidates by keyword matching, then sends them to the configured LLM to rank by relevance.
-
-| Key     | Action                               |
-| ------- | ------------------------------------ |
-| `Enter` | Submit query                         |
-| `Tab`   | Move focus to results list           |
-| `↑↓`    | Navigate results                     |
-| `Enter` | Open selected repo in browser        |
-| `Esc`   | Return to query field / back to Home |
+Type space-separated keywords (e.g. `rust http`) to filter across name, description, language, and topics; `↑↓` to select; `Enter` to open in browser; `Esc` to go back.
 
 ### Settings (`s`)
 
-| Key | Action                                         |
-| --- | ---------------------------------------------- |
-| `a` | Toggle auto-update on startup                  |
-| `c` | Toggle GitHub Copilot mode (GitHub Models API) |
-| `p` | Set GitHub PAT for Copilot mode                |
-| `k` | Set OpenAI API key                             |
-| `m` | Pick or change the AI model                    |
-| `l` | Log out (clear stored token)                   |
+| Key | Action |
+| --- | --- |
+| `a` | Toggle auto-update on startup |
+| `l` | Log out (clear stored token) |
 
 ### Web mode
 
 The web mode starts a lightweight HTTP server on `http://127.0.0.1:3000` and opens your default browser automatically.
-It provides a read-only browse and search interface backed by the same local SQLite database.
-
-> **Note:** Sync and authentication are not available in web mode.
-> Run the TUI or GUI first to authenticate and sync your stars, then use web mode for browsing.
+It supports GitHub Device Flow login, manual/auto sync, category browsing, and real-time search backed by the same local SQLite database.
 
 ## Data storage
 
@@ -160,71 +168,22 @@ It provides a read-only browse and search interface backed by the same local SQL
 | Linux   | `~/.config/my-gh-stars/`                     |
 | Windows | `%APPDATA%\my-gh-stars\`                     |
 
-| File       | Contents                                                         |
-| ---------- | ---------------------------------------------------------------- |
-| `stars.db` | SQLite database — repos, categories, and all app settings/tokens |
-
-## AI Search
-
-AI Search uses a two-stage pipeline:
-
-1. **Keyword pre-filter** — scores each starred repo against your query words (name, description, language, topics) and takes the top 150 candidates
-2. **LLM ranking** — sends those candidates to the configured model and asks it to rank by relevance
-
-This keeps requests well within token limits regardless of how many stars you have.
-
-### Option A — GitHub Models (recommended)
-
-Uses the **GitHub Models API** (`models.inference.ai.azure.com`) — OpenAI-compatible, no extra subscription needed. Copilot subscribers get higher rate limits; it's also available on the free tier.
-
-1. Go to [github.com/settings/tokens](https://github.com/settings/tokens) → **Generate new token (classic)** — no scopes needed
-2. Open **Settings** (`s`)
-3. Press `c` to enable **GitHub Copilot / GitHub Models** mode
-4. Press `p`, paste your PAT, and press `Enter`
-5. Press `m` to pick a model (default: `gpt-4o-mini`)
-
-### Option B — OpenAI API key
-
-1. Open **Settings** (`s`)
-2. Press `k`, enter your OpenAI API key, and press `Enter`
-3. Press `m` to pick a model if desired
-
-### Model picker
-
-Press `m` in Settings to open the model selection menu:
-
-```
-┌─ Select Model  [↑/↓] navigate  [Enter] select  [Esc] cancel ─────────┐
-│ ● gpt-4o-mini                    OpenAI  · fast, cheap (default)       │
-│   gpt-4o                         OpenAI  · powerful                    │
-│   o3-mini                        OpenAI  · reasoning                   │
-│   meta-llama-3.3-70b-instruct    Meta    · open-source, multilingual   │
-│   mistral-large-2411             Mistral · multilingual                │
-│   phi-4                          Microsoft · small, fast               │
-│   deepseek-r1                    DeepSeek · reasoning                  │
-│   ...                                                                  │
-│   ✎ Custom model name...                                               │
-└────────────────────────────────────────────────────────────────────────┘
-```
-
-`●` marks the currently active model. The **✎ Custom** option lets you type any model ID — useful for Ollama, LM Studio, or other self-hosted endpoints.
-
-### Custom base URL / local models
-
-Open **Settings** (`s`), set the **API Base URL** field to your local endpoint, and pick (or type) a model name. Settings are saved to `stars.db` automatically.
+| File       | Contents                                                   |
+| ---------- | ---------------------------------------------------------- |
+| `stars.db` | SQLite database — repos, categories, FTS5 index, settings  |
 
 ## Architecture
 
 ```
 src/
-├── main.rs          Entry point — selects TUI, GUI, or Web based on feature flag
+├── main.rs          Entry point — dispatches `mcp` subcommand or TUI/GUI/Web
 ├── app.rs           TUI app state machine, event handling, background sync
-├── ai/              LLM client (OpenAI-compatible) + known model list
 ├── api/             GitHub REST API client (paginated starred fetch)
 ├── auth/            OAuth Device Flow (request code → poll for token)
 ├── classifier/      Categorise repos by language + topic tags
 ├── config/          Config struct; load/save via SQLite settings table
-├── storage/         SQLite schema and queries (rusqlite)
+├── mcp/             Stdio MCP server (JSON-RPC 2.0) for AI assistants
+├── storage/         SQLite schema, atomic sync, FTS5 + multi-term search
 ├── tui/
 │   ├── events.rs    Crossterm event polling
 │   ├── ui.rs        All screen renderers (ratatui)
@@ -234,9 +193,9 @@ src/
 │   ├── state.rs     GuiAppState, GuiScreen enum, SyncStatus, LogEntry
 │   ├── db.rs        Async DB helpers (spawn_blocking, fresh connections)
 │   └── screens/     One file per screen: setup, login, home, browse,
-│                    search, ai_search, settings, syncing
+│                    search, settings, syncing
 └── web/             Local web server (axum, compiled with --features web)
-    ├── mod.rs       HTTP server, REST API handlers, run() entry point
+    ├── mod.rs       HTTP server, REST API handlers, SSE sync, run() entry point
     └── frontend.html  Embedded single-page app (dark GitHub-style UI)
 ```
 
